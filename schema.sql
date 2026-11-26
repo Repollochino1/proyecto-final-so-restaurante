@@ -1,0 +1,18 @@
+CREATE DATABASE IF NOT EXISTS restaurante_so
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+USE restaurante_so;
+
+CREATE TABLE IF NOT EXISTS platos (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nombre VARCHAR(150) NOT NULL,
+    fecha_menu DATE NOT NULL,
+    precio DECIMAL(10, 2) NOT NULL,
+    imagen LONGBLOB,
+    actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE USER IF NOT EXISTS 'cliente_so'@'%' IDENTIFIED BY 'Proyecto2026!';
+GRANT ALL PRIVILEGES ON restaurante_so.* TO 'cliente_so'@'%';
+FLUSH PRIVILEGES;
