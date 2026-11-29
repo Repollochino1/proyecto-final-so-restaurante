@@ -22,6 +22,8 @@ def conectar():
         charset="utf8mb4",
         cursorclass=DictCursor,
         autocommit=True,
+        connect_timeout=3,   # si el servidor no responde, no se congela la ventana
+        read_timeout=10,
     )
 
 

@@ -1,0 +1,27 @@
+1. main (1).py — Tus 3 mejoras principales + protección de redSincronización protegida contra borrado
+ (tu requisito clave):Agrega el método _hay_edicion_en_curso() para detectar si estás escribiendo algo
+ en los campos o si cambiaste la foto sin haber presionado "Guardar".
+
+En _aplicar_cambios_remotos(),si estás creando un plato nuevo (modo_nuevo) o editando uno existente, 
+no borra lo que estás escribiendo cuando la otra computadora actualiza la base de datos.
+Si la otra computadora elimina el plato que estabas viendo, salta automáticamente al siguiente 
+registro disponible en lugar de quedarse bloqueado o volver al primero.
+Ajusta el intervalo de revisión (INTERVALO_SYNC_MS) de 2000 ms a 3000 ms (cada 3 segundos, tal como pide la rúbrica).
+Imágenes obligatorias y orientación correcta:En guardar_registro(), ahora exige que todo plato nuevo tenga 
+una imagen seleccionada antes de guardarse.
+
+Al actualizar un plato existente, solo envía la imagen a MySQL si realmente elegiste una foto distinta, 
+evitando sobrescribir por accidente una foto que el otro equipo haya actualizado.
+Usa ImageOps.exif_transpose(img) en seleccionar_imagen() para que las fotos tomadas con celular no se guarden giradas o acostadas.
+
+Recuperación automática si el servidor tarda en encender:Si abres la app antes de que Torres encienda MySQL (firma_bd queda en None), 
+la sincronización sigue intentando en segundo plano y carga los platos automáticamente en cuanto el servidor esté listo.
+
+2. printer (1).py — Mejoras en la impresión en LinuxVerificación previa de sistema y comandos: Antes de crear archivos temporales,
+ valida que el sistema sea Linux (platform.system()) y busca con shutil.
+which si están instalados lp o lpr (avisando con el comando exacto sudo apt install cups si faltan).
+Separación del formato del ticket: Extrae el diseño del texto a imprimir en la función armar_contenido(plato) para facilitar pruebas sin gastar papel.
+Limpieza garantizada de archivos temporales: Usa un bloque try...finally para asegurar que el archivo .txt temporal en /tmp siempre se elimine aunque ocurra un error de impresión.  
+
+3. db (1).py — Protección contra congelamientos de ventanaTimeouts de conexión y lectura: Agrega connect_timeout=3 y read_timeout=10 en conectar(). 
+En el original no había límite de tiempo, lo que hacía que la ventana gráfica se congelara varios segundos cada vez que se perdía la red o el servidor de Torres no respondía

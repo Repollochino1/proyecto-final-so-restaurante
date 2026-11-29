@@ -1,10 +1,13 @@
 import io
 import tkinter as tk
 from tkinter import filedialog, messagebox
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 
 import db
 import printer
+
+# Cada cuántos milisegundos la app revisa si otro equipo cambió algo en la BD
+INTERVALO_SYNC_MS = 3000
 
 
 class AppRestaurante:
@@ -144,14 +147,20 @@ class AppRestaurante:
         )
         if not ruta:
             return
-        img = Image.open(ruta)
-        img.thumbnail((600, 600))
-        buffer = io.BytesIO()
-        formato = "PNG" if ruta.lower().endswith(".png") else "JPEG"
-        if formato == "JPEG" and img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
-        img.save(buffer, format=formato, quality=85)
-        self.imagen_actual_bytes = buffer.getvalue()
+        try:
+            img = Image.open(ruta)
+            img = ImageOps.exif_transpose(img)  # respeta la rotación de fotos de celular
+            img.thumbnail((600, 600))           # evita guardar fotos gigantes en la BD
+            buffer = io.BytesIO()
+            if ruta.lower().endswith(".png"):
+                img.save(buffer, format="PNG")
+            else:
+                img.convert("RGB").save(buffer, format="JPEG", quality=85)
+            datos = buffer.getvalue()
+        except Exception as e:
+            messagebox.showerror("Imagen no válida", f"No se pudo cargar la imagen:\n{e}")
+            return
+        self.imagen_actual_bytes = datos
         self._mostrar_imagen_bytes(self.imagen_actual_bytes)
 
     def mostrar_registro(self, idx):
@@ -209,14 +218,30 @@ class AppRestaurante:
             messagebox.showerror("Dato inválido", "El precio debe ser un número válido.")
             return
 
+        es_nuevo = self.modo_nuevo or not self.registros
+        if es_nuevo and not self.imagen_actual_bytes:
+            messagebox.showwarning(
+                "Imagen requerida",
+                "Cada plato debe tener su propia imagen.\nUsa 'Seleccionar Imagen...'.",
+            )
+            return
+
         try:
-            if self.modo_nuevo or not self.registros:
+            if es_nuevo:
                 nuevo_id = db.insertar_plato(nombre, fecha, precio, self.imagen_actual_bytes)
                 messagebox.showinfo("Éxito", "Plato agregado correctamente.")
                 self.cargar_todos(mantener_id=nuevo_id)
             else:
-                plato_id = self.registros[self.indice_actual]["id"]
-                db.actualizar_plato(plato_id, nombre, fecha, precio, self.imagen_actual_bytes)
+                reg = self.registros[self.indice_actual]
+                plato_id = reg["id"]
+                # Solo se reenvía la imagen si el usuario eligió una distinta; así no se
+                # pisa una imagen que otro equipo haya cambiado mientras tanto.
+                imagen_nueva = (
+                    self.imagen_actual_bytes
+                    if self.imagen_actual_bytes != reg.get("imagen")
+                    else None
+                )
+                db.actualizar_plato(plato_id, nombre, fecha, precio, imagen_nueva)
                 messagebox.showinfo("Éxito", "Plato actualizado correctamente.")
                 self.cargar_todos(mantener_id=plato_id)
         except Exception as e:
@@ -242,8 +267,11 @@ class AppRestaurante:
 
     def cargar_todos(self, mantener_id=None):
         try:
+            # La firma se lee ANTES que los datos: si otro equipo cambia algo entre las
+            # dos lecturas, el siguiente ciclo de sincronización lo detecta y refresca.
+            firma = db.obtener_firma_sincronizacion()
             self.registros = db.obtener_todos()
-            self.firma_bd = db.obtener_firma_sincronizacion()
+            self.firma_bd = firma
             self._refrescar_listbox()
 
             if not self.registros:
@@ -304,20 +332,94 @@ class AppRestaurante:
         except Exception as e:
             messagebox.showerror("Error de impresión", str(e))
 
+    # ------------------------------------------------------------------
+    # Sincronización entre equipos (consulta la BD cada INTERVALO_SYNC_MS)
+    # ------------------------------------------------------------------
     def _iniciar_sincronizacion(self):
+        self.root.after(INTERVALO_SYNC_MS, self._sincronizar)
+
+    def _sincronizar(self):
         try:
             nueva_firma = db.obtener_firma_sincronizacion()
-            if self.firma_bd is not None and nueva_firma != self.firma_bd:
-                id_actual = (
-                    self.registros[self.indice_actual]["id"]
-                    if (not self.modo_nuevo and self.registros and self.indice_actual >= 0)
-                    else None
-                )
-                self.cargar_todos(mantener_id=id_actual)
-        except Exception:
-            pass
+            # Si la carga inicial falló (firma_bd es None) también se aplica: así la app
+            # se recupera sola cuando el servidor se enciende después.
+            if nueva_firma != self.firma_bd:
+                self._aplicar_cambios_remotos(nueva_firma)
+        except Exception as e:
+            # Sin red o servidor caído: no se interrumpe la app, se reintenta luego.
+            print(f"[sincronizacion] {e}")
         finally:
-            self.root.after(2000, self._iniciar_sincronizacion)
+            self.root.after(INTERVALO_SYNC_MS, self._sincronizar)
+
+    def _hay_edicion_en_curso(self):
+        """True si el formulario tiene algo escrito que todavía no se ha guardado."""
+        if self.modo_nuevo:
+            return bool(
+                self.ent_nombre.get().strip()
+                or self.ent_fecha.get().strip()
+                or self.ent_precio.get().strip()
+                or self.imagen_actual_bytes
+            )
+        if not (0 <= self.indice_actual < len(self.registros)):
+            return False
+        reg = self.registros[self.indice_actual]
+        return (
+            self.ent_nombre.get() != reg["nombre"]
+            or self.ent_fecha.get() != str(reg["fecha_menu"])
+            or self.ent_precio.get() != f"{float(reg['precio']):.2f}"
+            or self.imagen_actual_bytes != reg.get("imagen")
+        )
+
+    def _aplicar_cambios_remotos(self, nueva_firma):
+        nuevos = db.obtener_todos()
+        self.firma_bd = nueva_firma
+
+        # Estado ANTES de reemplazar la lista
+        habia_registros = bool(self.registros)
+        editando = self._hay_edicion_en_curso()
+        id_actual = None
+        if not self.modo_nuevo and 0 <= self.indice_actual < len(self.registros):
+            id_actual = self.registros[self.indice_actual]["id"]
+
+        self.registros = nuevos
+        self._refrescar_listbox()
+
+        # 1) Modo "Nuevo": no se toca el formulario (el usuario puede estar escribiendo)
+        if self.modo_nuevo and (editando or habia_registros):
+            self.lbl_contador.config(text=f"Nuevo registro (Total: {len(self.registros)})")
+            return
+
+        # 2) La BD quedó vacía
+        if not self.registros:
+            self.mostrar_registro(-1)
+            return
+
+        # 3) Buscar el registro que se estaba viendo en la lista nueva
+        idx = None
+        if id_actual is not None:
+            for i, r in enumerate(self.registros):
+                if r["id"] == id_actual:
+                    idx = i
+                    break
+
+        if idx is not None:
+            self.indice_actual = idx
+            if editando:
+                # El usuario está modificando este registro: se conserva lo que escribe
+                self.lbl_contador.config(text=f"Registro {idx + 1} de {len(self.registros)}")
+            else:
+                self.mostrar_registro(idx)  # refleja el cambio hecho en el otro equipo
+            return
+
+        # 4) El registro fue eliminado desde otro equipo: saltar al siguiente
+        if id_actual is None:
+            destino = 0
+        else:
+            destino = next(
+                (i for i, r in enumerate(self.registros) if r["id"] > id_actual),
+                len(self.registros) - 1,
+            )
+        self.mostrar_registro(destino)
 
 
 if __name__ == "__main__":

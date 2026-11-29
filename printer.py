@@ -1,14 +1,13 @@
 import os
 import platform
+import shutil
 import subprocess
 import tempfile
 
 
-def imprimir_registro(plato: dict):
-    if not plato:
-        raise ValueError("No hay ningún registro seleccionado para imprimir.")
-
-    contenido = (
+def armar_contenido(plato: dict) -> str:
+    """Arma el texto que se imprime (separado para poder probarlo sin impresora)."""
+    return (
         "========================================\n"
         "        MENÚ DEL RESTAURANTE\n"
         "========================================\n"
@@ -19,11 +18,23 @@ def imprimir_registro(plato: dict):
         "========================================\n"
     )
 
-    sistema = platform.system().lower()
-    if sistema != "linux":
+
+def imprimir_registro(plato: dict):
+    if not plato:
+        raise ValueError("No hay ningún registro seleccionado para imprimir.")
+
+    contenido = armar_contenido(plato)
+
+    if platform.system().lower() != "linux":
         raise RuntimeError(
             "Según las especificaciones del proyecto, la impresión directa "
             "debe ejecutarse desde el cliente Linux."
+        )
+
+    comandos = [c for c in ("lp", "lpr") if shutil.which(c)]
+    if not comandos:
+        raise RuntimeError(
+            "No se encontró el comando 'lp'. Instala CUPS con: sudo apt install cups"
         )
 
     with tempfile.NamedTemporaryFile(
@@ -33,17 +44,13 @@ def imprimir_registro(plato: dict):
         ruta_tmp = tmp.name
 
     try:
-        resultado = subprocess.run(
-            ["lp", ruta_tmp], capture_output=True, text=True
-        )
-        if resultado.returncode != 0:
-            res_lpr = subprocess.run(
-                ["lpr", ruta_tmp], capture_output=True, text=True
-            )
-            if res_lpr.returncode != 0:
-                raise RuntimeError(
-                    f"Error de impresión en Linux: {resultado.stderr or res_lpr.stderr}"
-                )
+        errores = []
+        for cmd in comandos:
+            res = subprocess.run([cmd, ruta_tmp], capture_output=True, text=True)
+            if res.returncode == 0:
+                return
+            errores.append(res.stderr.strip() or res.stdout.strip())
+        raise RuntimeError("Error de impresión en Linux: " + " | ".join(e for e in errores if e))
     finally:
         if os.path.exists(ruta_tmp):
             os.remove(ruta_tmp)
